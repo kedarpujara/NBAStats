@@ -1,12 +1,18 @@
 // Vercel serverless proxy for the r/nba feed.
 //
-// We try Reddit's JSON endpoint first because it includes upvotes,
-// comment counts, and a real permalink. CLAUDE.md notes that the JSON
-// endpoint has historically returned 403 server-side; that was almost
-// certainly the generic User-Agent. Reddit recommends a UA of the form
-// `<platform>:<app-id>:<version> (by /u/<username>)`. If JSON still
-// fails for any reason, we fall back to the existing RSS path so the
-// feed never goes fully dark.
+// Source chain, in order:
+// 1. OAuth JSON (only when REDDIT_CLIENT_ID + REDDIT_CLIENT_SECRET are set
+//    in the Vercel env). This is Reddit's only supported server-side path:
+//    since 2024 Reddit 403s unauthenticated JSON and 404/429s RSS from
+//    datacenter IPs, which is what broke the feed in Dec 2026.
+// 2. Unauthenticated JSON — kept as a cheap first try when OAuth is not
+//    configured; still 403s from most datacenter IPs.
+// 3. RSS at the current /.rss path (the old /hot.rss path now 404s).
+//    RSS carries no upvotes/comment counts, but keeps the feed alive.
+//
+// The JSON paths are preferred because they include upvotes, comment
+// counts, and a real permalink. Reddit recommends a UA of the form
+// `<platform>:<app-id>:<version> (by /u/<username>)`.
 
 const JSON_USER_AGENT = 'web:nbastats:v1.0 (by /u/nbastats)';
 const RSS_USER_AGENT = 'NBAStats/1.0 (web app)';
@@ -33,30 +39,7 @@ const cleanThumbnail = (thumb) => {
     return thumb;
 };
 
-const fetchFromJson = async (limit, after) => {
-    let url = `https://www.reddit.com/r/nba/hot.json?limit=${limit}&raw_json=1`;
-    if (after) url += `&after=${encodeURIComponent(after)}`;
-    const start = Date.now();
-
-    const response = await fetch(url, {
-        headers: {
-            'User-Agent': JSON_USER_AGENT,
-            'Accept': 'application/json',
-        },
-    });
-
-    const duration = Date.now() - start;
-    log('info', 'reddit json fetch complete', { status: response.status, duration_ms: duration });
-
-    if (!response.ok) {
-        const bodySnippet = await response.text().catch(() => '');
-        const err = new Error(`reddit json HTTP ${response.status}`);
-        err.status = response.status;
-        err.bodySnippet = bodySnippet.slice(0, 200);
-        throw err;
-    }
-
-    const data = await response.json();
+const mapJsonListing = (data) => {
     if (!data?.data?.children) {
         throw new Error('reddit json missing data.children');
     }
@@ -87,8 +70,99 @@ const fetchFromJson = async (limit, after) => {
     };
 };
 
+const fetchFromJson = async (limit, after) => {
+    let url = `https://www.reddit.com/r/nba/hot.json?limit=${limit}&raw_json=1`;
+    if (after) url += `&after=${encodeURIComponent(after)}`;
+    const start = Date.now();
+
+    const response = await fetch(url, {
+        headers: {
+            'User-Agent': JSON_USER_AGENT,
+            'Accept': 'application/json',
+        },
+    });
+
+    const duration = Date.now() - start;
+    log('info', 'reddit json fetch complete', { status: response.status, duration_ms: duration });
+
+    if (!response.ok) {
+        const bodySnippet = await response.text().catch(() => '');
+        const err = new Error(`reddit json HTTP ${response.status}`);
+        err.status = response.status;
+        err.bodySnippet = bodySnippet.slice(0, 200);
+        throw err;
+    }
+
+    return mapJsonListing(await response.json());
+};
+
+// App-only OAuth (client_credentials). Requires a Reddit app registered at
+// reddit.com/prefs/apps with its id/secret in the Vercel env. The token is
+// cached in module scope so warm invocations reuse it until near expiry.
+let oauthTokenCache = { token: null, expiresAt: 0 };
+
+const getOAuthToken = async () => {
+    if (oauthTokenCache.token && Date.now() < oauthTokenCache.expiresAt) {
+        return oauthTokenCache.token;
+    }
+    const basic = Buffer.from(
+        `${process.env.REDDIT_CLIENT_ID}:${process.env.REDDIT_CLIENT_SECRET}`
+    ).toString('base64');
+    const response = await fetch('https://www.reddit.com/api/v1/access_token', {
+        method: 'POST',
+        headers: {
+            'Authorization': `Basic ${basic}`,
+            'User-Agent': JSON_USER_AGENT,
+            'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        body: 'grant_type=client_credentials',
+    });
+    if (!response.ok) {
+        const err = new Error(`reddit oauth token HTTP ${response.status}`);
+        err.status = response.status;
+        throw err;
+    }
+    const data = await response.json();
+    if (!data.access_token) throw new Error('reddit oauth token missing access_token');
+    oauthTokenCache = {
+        token: data.access_token,
+        expiresAt: Date.now() + Math.max(60, (data.expires_in || 3600) - 60) * 1000,
+    };
+    return oauthTokenCache.token;
+};
+
+const fetchFromOAuth = async (limit, after) => {
+    const token = await getOAuthToken();
+    let url = `https://oauth.reddit.com/r/nba/hot?limit=${limit}&raw_json=1`;
+    if (after) url += `&after=${encodeURIComponent(after)}`;
+    const start = Date.now();
+
+    const response = await fetch(url, {
+        headers: {
+            'Authorization': `Bearer ${token}`,
+            'User-Agent': JSON_USER_AGENT,
+            'Accept': 'application/json',
+        },
+    });
+
+    const duration = Date.now() - start;
+    log('info', 'reddit oauth fetch complete', { status: response.status, duration_ms: duration });
+
+    if (!response.ok) {
+        const bodySnippet = await response.text().catch(() => '');
+        const err = new Error(`reddit oauth HTTP ${response.status}`);
+        err.status = response.status;
+        err.bodySnippet = bodySnippet.slice(0, 200);
+        throw err;
+    }
+
+    return mapJsonListing(await response.json());
+};
+
 const fetchFromRss = async (limit, after) => {
-    let url = `https://www.reddit.com/r/nba/hot.rss?limit=${limit}`;
+    // Reddit retired the /hot.rss path (404s as of Dec 2026); feeds now live
+    // at the /.rss suffix form.
+    let url = `https://www.reddit.com/r/nba/hot/.rss?limit=${limit}`;
     if (after) url += `&after=${encodeURIComponent(after)}`;
     const start = Date.now();
 
@@ -154,31 +228,47 @@ const fetchFromRss = async (limit, after) => {
 export default async function handler(req, res) {
     const { limit = 25, after } = req.query;
     const requestStart = Date.now();
-    log('info', 'request received', { limit, after: after || null });
+    const oauthConfigured = !!(process.env.REDDIT_CLIENT_ID && process.env.REDDIT_CLIENT_SECRET);
+    log('info', 'request received', { limit, after: after || null, oauth_configured: oauthConfigured });
 
     let result;
-    let source = 'json';
-    let jsonError = null;
+    let source = null;
+    const errors = {};
 
-    try {
-        result = await fetchFromJson(limit, after);
-    } catch (err) {
-        jsonError = { message: err.message, status: err.status, bodySnippet: err.bodySnippet };
-        log('warn', 'json path failed, falling back to rss', jsonError);
+    if (oauthConfigured) {
+        try {
+            result = await fetchFromOAuth(limit, after);
+            source = 'oauth';
+        } catch (err) {
+            errors.oauthError = { message: err.message, status: err.status, bodySnippet: err.bodySnippet };
+            log('warn', 'oauth path failed, falling back to json', errors.oauthError);
+        }
+    }
+
+    if (!result) {
+        try {
+            result = await fetchFromJson(limit, after);
+            source = 'json';
+        } catch (err) {
+            errors.jsonError = { message: err.message, status: err.status, bodySnippet: err.bodySnippet };
+            log('warn', 'json path failed, falling back to rss', errors.jsonError);
+        }
+    }
+
+    if (!result) {
         try {
             result = await fetchFromRss(limit, after);
             source = 'rss';
         } catch (rssErr) {
-            log('error', 'both json and rss paths failed', {
-                jsonError,
-                rssError: { message: rssErr.message, status: rssErr.status },
+            errors.rssError = { message: rssErr.message, status: rssErr.status };
+            log('error', 'all reddit paths failed', {
+                ...errors,
                 duration_ms: Date.now() - requestStart,
             });
             res.setHeader('Access-Control-Allow-Origin', '*');
             return res.status(502).json({
                 error: 'Failed to fetch from Reddit',
-                jsonError,
-                rssError: { message: rssErr.message, status: rssErr.status },
+                ...errors,
             });
         }
     }
@@ -188,7 +278,7 @@ export default async function handler(req, res) {
         source,
         post_count: result.data.children.length,
         duration_ms: totalDuration,
-        json_error: jsonError,
+        errors: Object.keys(errors).length ? errors : null,
     });
 
     res.setHeader('Cache-Control', 's-maxage=60, stale-while-revalidate=120');

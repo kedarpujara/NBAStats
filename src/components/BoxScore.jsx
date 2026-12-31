@@ -1,7 +1,7 @@
 import React from 'react';
 import { extractNumericalId } from '../services/espnApi';
 
-const BoxScore = ({ players = [], teamInfo = {}, onPlayerClick }) => {
+const BoxScore = ({ players = [], teamInfo = {}, injuries = [], onPlayerClick }) => {
     const STAT_MAP = {
         MIN: 0, PTS: 1, FG: 2, '3PT': 3, FT: 4, REB: 5, AST: 6,
         TO: 7, STL: 8, BLK: 9, OREB: 10, DREB: 11, PF: 12, '+/-': 13
@@ -63,6 +63,47 @@ const BoxScore = ({ players = [], teamInfo = {}, onPlayerClick }) => {
                     </div>
                 </td>
                 <td colSpan="10" className="dnp-reason">{p.reason || 'DNP'}</td>
+            </tr>
+        );
+    };
+
+    const formatReturnDate = (isoDate) => {
+        if (!isoDate) return null;
+        const [y, m, d] = isoDate.split('-').map(Number);
+        if (!y || !m || !d) return null;
+        return new Date(Date.UTC(y, m - 1, d)).toLocaleDateString('en-US', {
+            month: 'short', day: 'numeric', timeZone: 'UTC'
+        });
+    };
+
+    const renderInjuryRow = (inj) => {
+        const athlete = inj.athlete;
+        if (!athlete) return null;
+        const injuryPlayerId = extractNumericalId(athlete.id);
+        const details = inj.details || {};
+        const injuryText = [details.type, details.detail].filter(Boolean).join(' — ');
+        const returnDate = formatReturnDate(details.returnDate);
+        const isOut = (inj.status || '').toLowerCase() === 'out';
+        return (
+            <tr key={athlete.id} onClick={() => onPlayerClick?.(injuryPlayerId)} className="clickable-row injury-row">
+                <td className="player-cell-v2">
+                    <div className="player-mini-info">
+                        {athlete.headshot?.href ? (
+                            <img src={athlete.headshot.href} alt="" className="player-tiny-headshot" />
+                        ) : (
+                            <div className="player-tiny-headshot placeholder" />
+                        )}
+                        <div className="player-name-wrap">
+                            <span className="p-name">{athlete.shortName || 'Unknown'}</span>
+                            <span className="p-pos">{athlete.position?.abbreviation || ''}</span>
+                        </div>
+                    </div>
+                </td>
+                <td colSpan="10" className="dnp-reason">
+                    <span className={`injury-status ${isOut ? 'out' : 'dtd'}`}>{inj.status || 'Injured'}</span>
+                    {injuryText && <span> · {injuryText}</span>}
+                    {returnDate && <span> · Return {returnDate}</span>}
+                </td>
             </tr>
         );
     };
@@ -132,6 +173,21 @@ const BoxScore = ({ players = [], teamInfo = {}, onPlayerClick }) => {
                             <StatTableHeader />
                             <tbody>
                                 {dnp.map(renderDnpRow)}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            )}
+
+            {/* INJURY REPORT - from the game summary's injuries feed for this team */}
+            {injuries.length > 0 && (
+                <div className="boxscore-group-v2">
+                    <div className="section-label-v2">Injury Report</div>
+                    <div className="table-scroll-wrapper">
+                        <table className="boxscore-table-v2">
+                            <StatTableHeader />
+                            <tbody>
+                                {injuries.map(renderInjuryRow)}
                             </tbody>
                         </table>
                     </div>

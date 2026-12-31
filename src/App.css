@@ -1128,6 +1128,25 @@
   font-size: 0.75rem;
 }
 
+.injury-row td {
+  color: var(--text-secondary);
+}
+
+.injury-status {
+  font-weight: 700;
+  font-style: normal;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.injury-status.out {
+  color: var(--nba-red);
+}
+
+.injury-status.dtd {
+  color: #f59e0b;
+}
+
 /* News View */
 .news-grid {
   display: grid;
