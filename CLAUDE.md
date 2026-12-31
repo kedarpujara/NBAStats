@@ -56,12 +56,17 @@ npm run preview  # serve dist/ locally
 
 ## Environment
 
-**None.** All data sources are public + unauthenticated. No `.env` required.
+App runs with no env vars, but the Reddit feed's durable path needs two
+optional ones in Vercel: `REDDIT_CLIENT_ID` + `REDDIT_CLIENT_SECRET` (a
+Reddit app from reddit.com/prefs/apps, app-only OAuth). Without them the
+proxy falls back to unauthenticated JSON → RSS, which Reddit blocks or
+rate-limits from most datacenter IPs. All other data sources are public +
+unauthenticated.
 
 ## Data sources
 
 - **ESPN:** `https://site.api.espn.com/apis/site/v2/sports/basketball/nba/...` — scoreboard, standings, team/player details, game summaries, play-by-play, news, leaders.
-- **Reddit:** `https://www.reddit.com/r/nba/hot.rss` fetched server-side by `/api/reddit` and reshaped to JSON. The JSON API returns 403 when hit server-side, so RSS is required.
+- **Reddit:** `/api/reddit` tries, in order: OAuth JSON (`oauth.reddit.com`, when the env vars above are set), unauthenticated `hot.json`, then RSS at `https://www.reddit.com/r/nba/hot/.rss`, reshaped to JSON.
 
 ## Cache strategy (`services/cacheService.js`)
 
@@ -94,7 +99,7 @@ The cache key is a composite of endpoint + params. Always call `cacheService.get
 
 ## Known gotchas
 
-- **Reddit feed went JSON → RSS.** Server-side calls to `reddit.com/r/nba.json` return 403. The proxy now parses RSS XML; if you see feed breakage, check `api/reddit.js` first.
+- **Reddit feed went JSON → RSS → OAuth.** Server-side calls to `reddit.com/r/nba.json` return 403 from datacenter IPs, and the old `/hot.rss` path 404s (feeds moved to `/hot/.rss`, still rate-limited server-side). OAuth JSON is the supported path; if you see feed breakage, check `api/reddit.js` first and confirm the Vercel env vars are set.
 - **Player search must filter to NBA.** ESPN's player search returns college/historical players otherwise.
 - **Live-vs-finished game detection** relies on `status.type.state`. Don't swap to `status.type.completed` alone — it misses some intermediate states.
 - **Mobile layout** enforces `--mobile-padding: 1.25rem` + `overflow-x: hidden`. Breaking these produces horizontal scroll on iOS Safari.

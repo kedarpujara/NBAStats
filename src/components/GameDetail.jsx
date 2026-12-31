@@ -86,7 +86,7 @@ const GameDetail = ({ eventId, onBack }) => {
 
     if (!summary) return <div>Failed to load game details.</div>;
 
-    const { boxscore, header } = summary;
+    const { boxscore, header, injuries } = summary;
     const competition = header.competitions[0];
     const homeTeam = competition.competitors.find(c => c.homeAway === 'home');
     const awayTeam = competition.competitors.find(c => c.homeAway === 'away');
@@ -96,6 +96,9 @@ const GameDetail = ({ eventId, onBack }) => {
 
     const awayBox = boxscore?.players?.find(p => p.team.id === awayTeam.team.id);
     const homeBox = boxscore?.players?.find(p => p.team.id === homeTeam.team.id);
+
+    const awayInjuries = injuries?.find(i => i.team.id === awayTeam.team.id)?.injuries || [];
+    const homeInjuries = injuries?.find(i => i.team.id === homeTeam.team.id)?.injuries || [];
 
     // Show Play-by-Play view
     if (showPlayByPlay) {
@@ -221,6 +224,7 @@ const GameDetail = ({ eventId, onBack }) => {
                     <BoxScore
                         players={awayBox.statistics[0].athletes}
                         teamInfo={awayTeam.team}
+                        injuries={awayInjuries}
                         onPlayerClick={setSelectedPlayerId}
                     />
                 )}
@@ -228,6 +232,7 @@ const GameDetail = ({ eventId, onBack }) => {
                     <BoxScore
                         players={homeBox.statistics[0].athletes}
                         teamInfo={homeTeam.team}
+                        injuries={homeInjuries}
                         onPlayerClick={setSelectedPlayerId}
                     />
                 )}
